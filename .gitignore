@@ -1,0 +1,26 @@
+# 编译产物
+build/
+*.o
+*.d
+
+# 第三方库二进制（ARM 版，不上传，来源见 README）
+lib/lib/
+
+# 测试音频
+*.pcm
+*.wav
+
+# 日志
+*.log
+
+# 密钥 / 敏感配置（防手滑）
+*.key
+*.secret
+config_local.h
+secrets/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
