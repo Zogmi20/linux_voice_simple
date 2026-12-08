@@ -1,0 +1,10 @@
+#ifndef CONFIG_LOCAL_H
+#define CONFIG_LOCAL_H
+
+#define BAIDU_API_KEY    "请填入你的百度Key"
+#define BAIDU_SECRET_KEY "请填入你的百度Secret"
+#define ZHIPU_API_KEY    "请填入你的智谱Key"
+
+#endif
+
+//新建一个config.h的文件放上面的KEY

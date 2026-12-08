@@ -2,72 +2,91 @@
 #include <stdlib.h>
 #include <string.h>
 #include <curl/curl.h>
+#include "cjson/cJSON.h"
+#include "asr_http.h"
+#include "config.h"      // 包含 API_KEY 和 SECRET_KEY
 
-// 拿到的 access_token 填在这里！
-#define ACCESS_TOKEN "24.310a9ecb264294921df9bca5cf753835.2592000.1799229192.282335-124825604"
 
-// 接收百度返回数据的回调函数
-size_t write_callback(void *ptr, size_t size, size_t nmemb, void *userdata) {
-    strcat((char *)userdata, (char *)ptr);
+// 接收 HTTP 响应的回调
+static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
+    strncat((char *)userdata, (char *)ptr, size * nmemb);
     return size * nmemb;
 }
 
-int main(int argc, char *argv[]) {
-    if (argc != 2) {
-        printf("Usage: %s <pcm_file>\n", argv[0]);
-        return -1;
-    }
-
-    // 1. 读取本地 PCM 文件
-    FILE *fp = fopen(argv[1], "rb");
-    if (!fp) {
-        perror("open pcm file fail");
-        return -1;
-    }
-    fseek(fp, 0, SEEK_END);
-    long file_size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    char *audio_data = malloc(file_size);
-    fread(audio_data, 1, file_size, fp);
-    fclose(fp);
-
-    // 2. 拼接百度 API 的 URL
-    char url[1024];
-    snprintf(url, sizeof(url), "https://vop.baidu.com/server_api?dev_pid=1537&cuid=123456&token=%s", ACCESS_TOKEN);
-
-    // 3. 初始化 curl
+// 核心函数：传入内存里的 PCM 数据，返回识别出的文字
+int baidu_asr_recog(const char *pcm_data, int pcm_len, char *out_text, int max_len) {
     CURL *curl = curl_easy_init();
-    if (!curl) return -1;
+    char token_json[2048] = {0};
+    char token_url[512];
+    int ret = -1;
 
+    // 1. 自动获取 Token (防止 Token 过期)
+    snprintf(token_url, sizeof(token_url), 
+             "https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=%s&client_secret=%s",
+             API_KEY, SECRET_KEY);
+    curl_easy_setopt(curl, CURLOPT_URL, token_url);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, token_json);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_perform(curl);
+
+    // 提取 access_token
+    char *token = strstr(token_json, "access_token\":\"");
+    if (!token) {
+        fprintf(stderr, "ASR 获取 Token 失败\n");
+        curl_easy_cleanup(curl);
+        return -1;
+    }
+    token += 15;
+    *(strchr(token, '"')) = '\0';
+
+    // 2. 拼接语音识别 URL
+    char asr_url[1024];
+    snprintf(asr_url, sizeof(asr_url), 
+             "https://vop.baidu.com/server_api?dev_pid=1537&cuid=123456&token=%s", token);
+    
+    char response[4096] = {0};
     struct curl_slist *headers = NULL;
-    // 极其关键：百度要求必须是 audio/pcm;rate=16000
     headers = curl_slist_append(headers, "Content-Type: audio/pcm;rate=16000");
 
-    char response[4096] = {0};
-
-    curl_easy_setopt(curl, CURLOPT_URL, url);
+    // 3. 发送内存里的音频数据 (不再读文件)
+    curl_easy_setopt(curl, CURLOPT_URL, asr_url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, audio_data);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, file_size);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, pcm_data);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, pcm_len);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, response);
-    
-    // 绕过 SSL 证书校验（因为板子证书可能不全）
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
 
-    printf("正在发送音频到百度识别...\n");
     CURLcode res = curl_easy_perform(curl);
 
-    if (res != CURLE_OK) {
-        fprintf(stderr, "curl_easy_perform() failed: %s\n", curl_easy_strerror(res));
+    // 4. 解析百度返回的 JSON
+    if (res == CURLE_OK) {
+        cJSON *root = cJSON_Parse(response);
+        if (root) {
+            cJSON *err_no = cJSON_GetObjectItem(root, "err_no");
+            if (err_no && err_no->valueint == 0) {
+                cJSON *result = cJSON_GetObjectItem(root, "result");
+                if (result && cJSON_IsArray(result) && cJSON_GetArraySize(result) > 0) {
+                    cJSON *first = cJSON_GetArrayItem(result, 0);
+                    if (first && cJSON_IsString(first)) {
+                        strncpy(out_text, first->valuestring, max_len - 1);
+                        ret = 0; // 成功
+                    }
+                }
+            } else {
+                printf("ASR 识别失败，百度返回: %s\n", response);
+            }
+            cJSON_Delete(root);
+        } else {
+            printf("ASR JSON 解析失败，原始返回: %s\n", response);
+        }
     } else {
-        // 百度返回的是 JSON，大概是：{"err_no":0,"err_msg":"success.","result":["你好"]}
-        printf("百度返回:\n%s\n", response);
+        fprintf(stderr, "ASR 网络请求失败: %s\n", curl_easy_strerror(res));
     }
 
     curl_easy_cleanup(curl);
     curl_slist_free_all(headers);
-    free(audio_data);
-    return 0;
+    return ret;
 }

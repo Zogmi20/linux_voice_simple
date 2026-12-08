@@ -2,241 +2,78 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <curl/curl.h>
-#include <cJSON.h>
-#include <alsa/asoundlib.h>
+#include "audio_hal.h"
+#include "asr_http.h"
+#include "llm_http.h"
+#include "tts_http.h"
 
-// ===================== 【这里替换成自己的密钥】 =====================
-#define API_KEY     "MtGPZfPxVngV2RGepey57uVf"
-#define SECRET_KEY  "58ZfkanDNk5m8rncjTmFLPpruIOnsFH4"
-#define CUID        "imx6ull"
-#define TOKEN_URL   "shturl.cc/Yng4bWyUOfP9p7YQlLXzgpZ18gKzuo"
-#define ASR_URL     "https://vop.baidu.com/server_api"
-#define TTS_URL     "https://tsn.baidu.com/text2audio"
+int main() {
+    printf("=================================\n");
+    printf("   智能语音终端启动 (V1.0)\n");
+    printf("=================================\n");
+    
+    int max_pcm = 1024 * 1024 * 2; // 2MB缓冲，足够录十几秒
+    char *record_data = malloc(max_pcm);
+    char *tts_data = malloc(max_pcm);
+    char asr_text[1024] = {0};
+    char llm_reply[2048] = {0};
 
-// ========================================================================
-
-char g_token[256] = {0};
-static char g_http_resp[4096];
-static int g_resp_len = 0;
-
-// curl 回调：接收服务器返回数据
-static size_t http_write_cb(void *data, size_t size, size_t nmemb, void *arg)
-{
-    int len = size * nmemb;
-    if (g_resp_len + len < sizeof(g_http_resp)-1)
-    {
-        memcpy(g_http_resp + g_resp_len, data, len);
-        g_resp_len += len;
-        g_http_resp[g_resp_len] = 0;
-    }
-    return len;
-}
-
-// 获取access_token
-int get_access_token(void)
-{
-    CURL *curl = curl_easy_init();
-    if (!curl) return -1;
-    char url[512];
-    snprintf(url, sizeof(url), "%s?grant_type=client_credentials&client_id=%s&client_secret=%s",
-            TOKEN_URL, API_KEY, SECRET_KEY);
-
-    g_resp_len = 0;
-    curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write_cb);
-    curl_easy_perform(curl);
-    curl_easy_cleanup(curl);
-
-    cJSON *json = cJSON_Parse(g_http_resp);
-    if (!json) return -1;
-    cJSON *tok = cJSON_GetObjectItem(json, "access_token");
-    if (!tok) {
-        cJSON_Delete(json);
+    if (audio_hal_init() < 0) {
+        printf("音频初始化失败！\n");
         return -1;
     }
-    strncpy(g_token, tok->valuestring, sizeof(g_token)-1);
-    cJSON_Delete(json);
-    printf("[token] 获取成功: %s\n", g_token);
-    return 0;
-}
 
-// 本地问答规则
-void get_answer(const char *input, char *out_ans, int out_len)
-{
-    if (strstr(input, "苹果是什么"))
-    {
-        snprintf(out_ans, out_len, "苹果是一种水果，也可以指苹果公司。");
-    }
-    else if(strstr(input, "你好"))
-    {
-        snprintf(out_ans, out_len, "你好，我在。");
-    }
-    else
-    {
-        snprintf(out_ans, out_len, "我暂时听不懂这个问题。");
-    }
-}
+    int round = 0;
+    while (1) {
+        round++;
+        printf("\n--- 第 %d 轮对话 ---\n", round);
+        printf("[提示] 请说话 (录音 5 秒)...\n");
+        
+        // 1. 录 5 秒音 (你可以改为 8000 毫秒，看实际需求)
+        int record_len = audio_hal_record(record_data, max_pcm, 5000);
+        
+        // 如果录音基本没声音（全是底噪），直接跳过
+        if (record_len <= 0) continue;
 
-// ALSA录音：录制pcm，返回pcm长度
-int record_pcm(snd_pcm_t *handle, char *buf, int buf_max_len)
-{
-    int ret;
-    int frames = 1024;
-    int total = 0;
-    printf("[录音] 按回车开始录音，说完按回车停止录音\n");
-    getchar();
-    printf("[录音] 开始录音...\n");
-    while(total < buf_max_len)
-    {
-        ret = snd_pcm_readi(handle, buf + total, frames);
-        if (ret < 0)
-        {
-            snd_pcm_recover(handle, ret, 0);
-            continue;
+        printf("[1/3] 正在识别语音...\n");
+        // 2. 调百度 ASR
+        if (baidu_asr_recog(record_data, record_len, asr_text, sizeof(asr_text)) == 0) {
+            // 如果你没说话，百度可能会返回空字符串，这里过滤一下
+            if (strlen(asr_text) < 2) {
+                printf("    => 没有识别到有效内容，请再说一遍。\n");
+                continue;
+            }
+            printf("    => 你说：%s\n", asr_text);
+            
+            printf("[2/3] 正在思考回答...\n");
+            // 3. 调大模型 LLM
+            if (call_llm_api(asr_text, llm_reply, sizeof(llm_reply)) == 0) {
+                printf("    => 大模型：%s\n", llm_reply);
+                
+                printf("[3/3] 正在生成语音...\n");
+                // 4. 调百度 TTS
+                int tts_len = baidu_tts_speak(llm_reply, tts_data, max_pcm);
+                if (tts_len > 0) {
+                    printf("    => 正在播放回答...\n");
+                    // 5. 播放
+                    audio_hal_play(tts_data, tts_len);
+                    printf("    => 本轮对话结束！\n");
+                }
+            }
         }
-        total += ret * 2;
+        
+        printf("\n[系统提示] 进入待机状态 (输入 'q' 回车退出，直接回车开始下一轮)\n");
         char ch = getchar();
-        if(ch == '\n')
-        {
-            printf("[录音] 停止录音\n");
+        if (ch == 'q' || ch == 'Q') {
             break;
         }
+        // 清理缓冲区残留
+        while(getchar() != '\n'); 
     }
-    return total;
-}
 
-// 百度短语音识别：上传pcm，返回识别文字
-int baidu_asr_recognize(char *pcm_buf, int pcm_len, char *result, int res_len)
-{
-    CURL *curl = curl_easy_init();
-    if (!curl) return -1;
-
-    curl_mime *mime = curl_mime_init(curl);
-    curl_mimepart *part;
-
-    g_resp_len = 0;
-    curl_easy_setopt(curl, CURLOPT_URL, ASR_URL);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write_cb);
-
-    // token
-    part = curl_mime_addpart(mime);
-    curl_mime_name(part, "token");
-    curl_mime_data(part, g_token, CURL_ZERO_TERMINATED);
-
-    // cuid
-    part = curl_mime_addpart(mime);
-    curl_mime_name(part, "cuid");
-    curl_mime_data(part, CUID, CURL_ZERO_TERMINATED);
-
-    // 音频参数
-    part = curl_mime_addpart(mime);
-    curl_mime_name(part, "format");
-    curl_mime_data(part, "pcm", CURL_ZERO_TERMINATED);
-
-    part = curl_mime_addpart(mime);
-    curl_mime_name(part, "rate");
-    curl_mime_data(part, "16000", CURL_ZERO_TERMINATED);
-
-    part = curl_mime_addpart(mime);
-    curl_mime_name(part, "speech");
-    curl_mime_data(part, pcm_buf, pcm_len);
-    curl_mime_filename(part, "audio.pcm");
-
-    curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
-    curl_easy_perform(curl);
-
-    curl_mime_free(mime);
-    curl_easy_cleanup(curl);
-
-    cJSON *json = cJSON_Parse(g_http_resp);
-    if (!json) return -1;
-    cJSON *arr = cJSON_GetObjectItem(json, "result");
-    if (!arr || !cJSON_IsArray(arr))
-    {
-        cJSON_Delete(json);
-        return -1;
-    }
-    cJSON *str = cJSON_GetArrayItem(arr, 0);
-    strncpy(result, str->valuestring, res_len-1);
-    cJSON_Delete(json);
+    printf("系统已退出。\n");
+    audio_hal_deinit();
+    free(record_data);
+    free(tts_data);
     return 0;
 }
-
-// TTS：文字转语音，直接通过管道交给aplay播放
-int baidu_tts_play(const char *text)
-{
-    CURL *curl = curl_easy_init();
-    if (!curl) return -1;
-    char *esc = curl_easy_escape(curl, text, strlen(text));
-    char post_data[1024];
-    snprintf(post_data, sizeof(post_data),
-        "tex=%s&tok=%s&cuid=%s&lan=zh&ctp=1&aue=6&spd=5",
-        esc, g_token, CUID);
-    curl_free(esc);
-
-    FILE *fp = popen("aplay -t raw -c 1 -f S16_LE -r 16000 -q", "w");
-    if (!fp)
-    {
-        curl_easy_cleanup(curl);
-        return -1;
-    }
-    g_resp_len = 0;
-    curl_easy_setopt(curl, CURLOPT_URL, TTS_URL);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, post_data);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
-    curl_easy_perform(curl);
-
-    pclose(fp);
-    curl_easy_cleanup(curl);
-    return 0;
-}
-
-int main(void)
-{
-    snd_pcm_t *pcm_handle;
-    char pcm_buf[16000*2*5]; // 最多5秒音频
-    char asr_result[256] = {0};
-    char answer[256] = {0};
-
-    // 1. 获取token
-    if(get_access_token() < 0)
-    {
-        printf("[error] 获取token失败！检查密钥\n");
-        return -1;
-    }
-
-    // 2. 打开ALSA录音设备
-    if (snd_pcm_open(&pcm_handle, "default", SND_PCM_STREAM_CAPTURE, 0) < 0)
-    {
-        printf("[error] 打开录音设备失败\n");
-        return -1;
-    }
-    snd_pcm_set_params(pcm_handle, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-                      1, 16000, 1, 50000);
-
-    // 3. 录音
-    int pcm_len = record_pcm(pcm_handle, pcm_buf, sizeof(pcm_buf));
-    if (pcm_len <= 0)
-    {
-        snd_pcm_close(pcm_handle);
-        return -1;
-    }
-
-    // 4. ASR识别
-    if(baidu_asr_recognize(pcm_buf, pcm_len, asr_result, sizeof(asr_result)) == 0)
-    {
-        printf("[识别结果] %s\n", asr_result);
-        get_answer(asr_result, answer, sizeof(answer));
-        printf("[回答] %s\n", answer);
-        baidu_tts_play(answer);
-    }
-    else
-    {
-        printf("[error] 识别失败，返回：%s\n", g_http_resp);
-    }
-
-    snd_pcm_close(pcm_handle);
-    return 0;
-}
-

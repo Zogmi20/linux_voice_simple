@@ -16,8 +16,9 @@ lib/lib/
 # 密钥 / 敏感配置（防手滑）
 *.key
 *.secret
-config_local.h
+src/config.h
 secrets/
+
 
 # 编辑器 / 系统
 .vscode/
