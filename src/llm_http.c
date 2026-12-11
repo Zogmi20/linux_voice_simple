@@ -3,8 +3,7 @@
 #include <string.h>
 #include <curl/curl.h>
 #include "cjson/cJSON.h"
-#include "config.h"// 包含 API_KEY 和 SECRET_KEY
-
+#include "config.h" // 包含全局密钥声明
 
 // 接收服务器返回数据的回调函数
 static size_t write_callback(void *ptr, size_t size, size_t nmemb, void *userdata) {
@@ -18,15 +17,15 @@ int call_llm_api(const char *user_text, char *out_reply, int max_len) {
     CURL *curl = curl_easy_init();
     struct curl_slist *headers = NULL;
     
-    // 构造鉴权头
-    char auth_header[256];
-    snprintf(auth_header, sizeof(auth_header), "Authorization: Bearer %s", ZHIPU_API_KEY);
+    // 构造鉴权头（使用全局变量 g_zhipu_key）
+    char auth_header[512]; // 稍微加大一点，防止 Key 太长截断
+    snprintf(auth_header, sizeof(auth_header), "Authorization: Bearer %s", g_zhipu_key); // <--- 修改这里
     headers = curl_slist_append(headers, auth_header);
     headers = curl_slist_append(headers, "Content-Type: application/json");
 
-    // 构造请求体
-            char json_body[2048];
-        snprintf(json_body, sizeof(json_body), 
+    // 构造请求体（注意：如果 user_text 包含引号或换行，最好进行 JSON 转义，这里维持你原本的写法）
+    char json_body[4096]; // 加大一点，防止长文本截断
+    snprintf(json_body, sizeof(json_body), 
         "{\"model\":\"glm-4-flash\",\"messages\":["
         "{\"role\":\"system\",\"content\":\"你是一个智能语音助手。请用一句通顺、完整、口语化的话来回答。严格控制在50个字以内。如果用户询问的词语在多个领域有多种含义，请用一句话将它们概括出来，像真人聊天一样直接给结论。\"},"
         "{\"role\":\"user\",\"content\":\"%s\"}"
@@ -75,20 +74,3 @@ int call_llm_api(const char *user_text, char *out_reply, int max_len) {
     curl_slist_free_all(headers);
     return ret;
 }
-
-// ==========================================
-// 下面这个 main 函数，仅仅是为了“独立测试”！
-// 整合项目时，删掉即可。
-// ==========================================
-// int main() {
-//     char reply[2048] = {0};
-//     printf("正在向大模型提问...\n");
-    
-//     if (call_llm_api("苹果是什么？", reply, sizeof(reply)) == 0) {
-//         printf("\n====== 大模型回答 ======\n%s\n========================\n", reply);
-//     } else {
-//         printf("调用失败！\n");
-//     }
-    
-//     return 0;
-// }

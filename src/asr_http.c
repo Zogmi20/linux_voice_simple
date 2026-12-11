@@ -4,8 +4,7 @@
 #include <curl/curl.h>
 #include "cjson/cJSON.h"
 #include "asr_http.h"
-#include "config.h"      // 包含 API_KEY 和 SECRET_KEY
-
+#include "config.h"      // 包含全局密钥声明
 
 // 接收 HTTP 响应的回调
 static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
@@ -17,13 +16,14 @@ static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
 int baidu_asr_recog(const char *pcm_data, int pcm_len, char *out_text, int max_len) {
     CURL *curl = curl_easy_init();
     char token_json[2048] = {0};
-    char token_url[512];
+    char token_url[1024]; // 加大缓冲区，防止长 Key 截断
     int ret = -1;
 
-    // 1. 自动获取 Token (防止 Token 过期)
+    // 1. 自动获取 Token (使用全局变量)
     snprintf(token_url, sizeof(token_url), 
              "https://aip.baidubce.com/oauth/2.0/token?grant_type=client_credentials&client_id=%s&client_secret=%s",
-             API_KEY, SECRET_KEY);
+             g_baidu_key, g_baidu_secret); // <--- 修改这里
+             
     curl_easy_setopt(curl, CURLOPT_URL, token_url);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, token_json);
@@ -49,7 +49,7 @@ int baidu_asr_recog(const char *pcm_data, int pcm_len, char *out_text, int max_l
     struct curl_slist *headers = NULL;
     headers = curl_slist_append(headers, "Content-Type: audio/pcm;rate=16000");
 
-    // 3. 发送内存里的音频数据 (不再读文件)
+    // 3. 发送内存里的音频数据
     curl_easy_setopt(curl, CURLOPT_URL, asr_url);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, pcm_data);
@@ -72,6 +72,7 @@ int baidu_asr_recog(const char *pcm_data, int pcm_len, char *out_text, int max_l
                     cJSON *first = cJSON_GetArrayItem(result, 0);
                     if (first && cJSON_IsString(first)) {
                         strncpy(out_text, first->valuestring, max_len - 1);
+                        out_text[max_len - 1] = '\0'; // 加上这行，确保字符串安全结尾
                         ret = 0; // 成功
                     }
                 }
