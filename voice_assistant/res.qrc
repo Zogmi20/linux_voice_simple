@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/">
+        <file>style.qss</file>
+        <file>image/doro.jpg</file>
+    </qresource>
+</RCC>
